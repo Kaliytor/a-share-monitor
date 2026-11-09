@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Release artifacts (attach these to a GitHub Release instead of committing)
+dist/
+*.tgz
+*.zip
+*.7z
+
+# Local runtime files and logs
+*.log
+floating.pid
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local secrets / environment overrides
+.env
+.env.*
+!.env.example

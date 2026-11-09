@@ -1,0 +1,723 @@
+﻿param(
+  [Parameter(Mandatory = $true)][int]$Port,
+  [Parameter(Mandatory = $true)][string]$Token,
+  [Parameter(Mandatory = $true)][string]$StateDir
+)
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
+[System.Windows.Forms.Application]::EnableVisualStyles()
+[System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false)
+
+if (-not (Test-Path -LiteralPath $StateDir)) {
+  New-Item -ItemType Directory -Path $StateDir -Force | Out-Null
+}
+$script:LogPath = Join-Path $StateDir 'floating.log'
+$script:PidPath = Join-Path $StateDir 'floating.pid'
+$script:Base = "http://127.0.0.1:$Port"
+$script:Headers = @{ 'X-AShare-Token' = $Token }
+$script:Snapshot = $null
+$script:Failures = 0
+$script:Scroll = 0
+$script:Interaction = $null
+$script:ResizeDir = $null
+$script:DragStart = [System.Drawing.Point]::Empty
+$script:BoundsStart = [System.Drawing.Rectangle]::Empty
+$script:Moved = $false
+$script:LastClickAt = 0
+$script:LastClickPoint = [System.Drawing.Point]::Empty
+$script:Closing = $false
+$script:Released = $false
+$script:MutexAcquired = $false
+$script:Form = $null
+$script:Timer = $null
+$script:ThemeName = 'light'
+
+function Write-Log {
+  param([string]$Message)
+  try {
+    $line = ('[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message)
+    Add-Content -LiteralPath $script:LogPath -Value $line -Encoding UTF8
+  } catch {
+  }
+}
+
+function Invoke-Api {
+  param(
+    [string]$Method,
+    [string]$Path,
+    $Body = $null
+  )
+  $params = @{
+    Uri = $script:Base + $Path
+    Method = $Method
+    Headers = $script:Headers
+    TimeoutSec = 4
+    UseBasicParsing = $true
+    ErrorAction = 'Stop'
+  }
+  if ($null -ne $Body) {
+    $params.ContentType = 'application/json'
+    $params.Body = ($Body | ConvertTo-Json -Compress -Depth 5)
+  }
+  Invoke-RestMethod @params
+}
+
+function Format-Price {
+  param($Value, [int]$Decimals = 2)
+  if ($null -eq $Value) { return '--' }
+  try {
+    $format = 'N' + $Decimals
+    return ([double]$Value).ToString($format, [System.Globalization.CultureInfo]::InvariantCulture)
+  } catch {
+    return '--'
+  }
+}
+
+function Format-Pct {
+  param($Value)
+  if ($null -eq $Value) { return '--' }
+  $number = [double]$Value
+  $sign = ''
+  if ($number -gt 0) { $sign = '+' }
+  return $sign + $number.ToString('N2', [System.Globalization.CultureInfo]::InvariantCulture) + '%'
+}
+
+function Get-PctColor {
+  param($Value)
+  if ($null -eq $Value) { return $script:ColorMuted }
+  if ([double]$Value -gt 0) { return $script:ColorUp }
+  if ([double]$Value -lt 0) { return $script:ColorDown }
+  return $script:ColorMuted
+}
+
+function Set-Theme {
+  param([string]$Name)
+  $script:ThemeName = if ($Name -eq 'dark') { 'dark' } else { 'light' }
+  if ($script:ThemeName -eq 'dark') {
+    $script:ColorBg = [System.Drawing.Color]::FromArgb(255, 16, 20, 26)
+    $script:ColorText = [System.Drawing.Color]::FromArgb(255, 236, 239, 244)
+    $script:ColorMuted = [System.Drawing.Color]::FromArgb(255, 139, 149, 165)
+    $script:ColorBorder = [System.Drawing.Color]::FromArgb(255, 45, 54, 66)
+    $script:ColorSeparator = [System.Drawing.Color]::FromArgb(255, 32, 39, 50)
+    $script:ColorUp = [System.Drawing.Color]::FromArgb(255, 246, 70, 93)
+    $script:ColorDown = [System.Drawing.Color]::FromArgb(255, 46, 189, 133)
+    $script:ColorWarn = [System.Drawing.Color]::FromArgb(255, 240, 173, 78)
+    $script:ColorScroll = [System.Drawing.Color]::FromArgb(255, 74, 85, 102)
+  } else {
+    $script:ColorBg = [System.Drawing.Color]::FromArgb(255, 248, 249, 251)
+    $script:ColorText = [System.Drawing.Color]::FromArgb(255, 17, 24, 39)
+    $script:ColorMuted = [System.Drawing.Color]::FromArgb(255, 107, 114, 128)
+    $script:ColorBorder = [System.Drawing.Color]::FromArgb(255, 221, 226, 232)
+    $script:ColorSeparator = [System.Drawing.Color]::FromArgb(255, 234, 237, 241)
+    $script:ColorUp = [System.Drawing.Color]::FromArgb(255, 217, 45, 32)
+    $script:ColorDown = [System.Drawing.Color]::FromArgb(255, 6, 118, 71)
+    $script:ColorWarn = [System.Drawing.Color]::FromArgb(255, 181, 71, 8)
+    $script:ColorScroll = [System.Drawing.Color]::FromArgb(255, 199, 206, 216)
+  }
+  if ($null -ne $script:Form) {
+    $script:Form.BackColor = $script:ColorBg
+    $script:Form.Invalidate()
+  }
+}
+
+function New-RoundedPath {
+  param([System.Drawing.Rectangle]$Rect, [single]$Radius)
+  $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+  if ($Rect.Width -le 0 -or $Rect.Height -le 0) { return $path }
+  $diameter = [Math]::Min([single]($Radius * 2), [single][Math]::Min($Rect.Width, $Rect.Height))
+  if ($diameter -le 1) {
+    $path.AddRectangle($Rect)
+    return $path
+  }
+  $path.AddArc($Rect.X, $Rect.Y, $diameter, $diameter, 180, 90)
+  $path.AddArc($Rect.Right - $diameter, $Rect.Y, $diameter, $diameter, 270, 90)
+  $path.AddArc($Rect.Right - $diameter, $Rect.Bottom - $diameter, $diameter, $diameter, 0, 90)
+  $path.AddArc($Rect.X, $Rect.Bottom - $diameter, $diameter, $diameter, 90, 90)
+  $path.CloseFigure()
+  return $path
+}
+
+function Draw-RoundedBorder {
+  param($Graphics, $Color, [System.Drawing.Rectangle]$Rect, [single]$Radius)
+  if ($Rect.Width -le 1 -or $Rect.Height -le 1) { return }
+  $path = New-RoundedPath $Rect $Radius
+  $pen = New-Object System.Drawing.Pen($Color, 1)
+  try {
+    $Graphics.DrawPath($pen, $path)
+  } finally {
+    $pen.Dispose()
+    $path.Dispose()
+  }
+}
+
+function Draw-Text {
+  param(
+    $Graphics,
+    [string]$Text,
+    $Font,
+    $Color,
+    [single]$X,
+    [single]$Y,
+    [single]$Width,
+    [single]$Height,
+    [string]$Align = 'Near'
+  )
+  $brush = New-Object System.Drawing.SolidBrush($Color)
+  $rect = New-Object System.Drawing.RectangleF($X, $Y, $Width, $Height)
+  if ($Align -eq 'Far') {
+    $format = $script:FormatRight
+  } elseif ($Align -eq 'Center') {
+    $format = $script:FormatCenter
+  } else {
+    $format = $script:FormatLeft
+  }
+  try {
+    $Graphics.DrawString($Text, $Font, $brush, $rect, $format)
+  } finally {
+    $brush.Dispose()
+  }
+}
+
+function Draw-Sparkline {
+  param($Graphics, [System.Drawing.Rectangle]$Rect, $Values, $Color)
+  $numbers = @()
+  foreach ($value in @($Values)) {
+    if ($null -ne $value) {
+      $number = [double]$value
+      if (-not [double]::IsNaN($number) -and -not [double]::IsInfinity($number)) { $numbers += $number }
+    }
+  }
+  if ($numbers.Count -lt 2) { return }
+  $min = ($numbers | Measure-Object -Minimum).Minimum
+  $max = ($numbers | Measure-Object -Maximum).Maximum
+  $range = $max - $min
+  if ($range -le 0) { $range = 0.01 }
+  $points = [System.Drawing.PointF[]]::new($numbers.Count)
+  for ($i = 0; $i -lt $numbers.Count; $i++) {
+    $x = $Rect.X + (($Rect.Width - 1) * $i / ($numbers.Count - 1))
+    $y = $Rect.Bottom - 1 - (($Rect.Height - 2) * (($numbers[$i] - $min) / $range))
+    $points[$i] = [System.Drawing.PointF]::new([single]$x, [single]$y)
+  }
+  $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+  $pen = New-Object System.Drawing.Pen($Color, 1.25)
+  try {
+    $path.AddLines($points)
+    $Graphics.DrawPath($pen, $path)
+  } finally {
+    $pen.Dispose()
+    $path.Dispose()
+  }
+}
+
+function Get-SelectedQuotes {
+  if ($null -eq $script:Snapshot) { return @() }
+  $map = @{}
+  foreach ($quote in @($script:Snapshot.quotes)) {
+    if ($null -ne $quote) { $map[[string]$quote.secid] = $quote }
+  }
+  $selected = @()
+  if ($null -ne $script:Snapshot.floating.selected) {
+    $selected = @($script:Snapshot.floating.selected)
+  }
+  $result = New-Object System.Collections.ArrayList
+  foreach ($secid in $selected) {
+    $key = [string]$secid
+    if ($map.ContainsKey($key)) { [void]$result.Add($map[$key]) }
+  }
+  return @($result)
+}
+
+function Draw-EmptyState {
+  param($Graphics, [System.Drawing.Rectangle]$Rect)
+  if ($null -eq $script:Snapshot) {
+    $title = '正在连接行情'
+    $subtitle = '请稍候'
+  } else {
+    $title = '未选择品种'
+    $subtitle = '在主面板中选择要显示的内容'
+  }
+  Draw-Text $Graphics $title $script:FontEmpty $script:ColorText $Rect.X ($Rect.Y + ($Rect.Height / 2) - 17) $Rect.Width 18 'Center'
+  Draw-Text $Graphics $subtitle $script:FontSmall $script:ColorMuted $Rect.X ($Rect.Y + ($Rect.Height / 2) + 3) $Rect.Width 16 'Center'
+}
+
+function Draw-Window {
+  param($Graphics)
+  $form = $script:Form
+  if ($null -eq $form) { return }
+  $w = $form.ClientSize.Width
+  $h = $form.ClientSize.Height
+  if ($w -le 0 -or $h -le 0) { return }
+  $Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+  $Graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::ClearTypeGridFit
+  $Graphics.Clear($script:ColorBg)
+
+  $borderColor = if ($script:Failures -gt 0) { $script:ColorWarn } else { $script:ColorBorder }
+  Draw-RoundedBorder $Graphics $borderColor (New-Object System.Drawing.Rectangle(0, 0, ($w - 1), ($h - 1))) 10
+
+  $pad = 6
+  $body = New-Object System.Drawing.Rectangle($pad, $pad, ($w - ($pad * 2)), ($h - ($pad * 2)))
+  $quotes = @(Get-SelectedQuotes)
+  if ($quotes.Count -eq 0) {
+    Draw-EmptyState $Graphics $body
+    return
+  }
+
+  $rowHeight = 36
+  $visibleRows = [Math]::Max(1, [int][Math]::Floor($body.Height / $rowHeight))
+  $maxScroll = [Math]::Max(0, $quotes.Count - $visibleRows)
+  if ($script:Scroll -gt $maxScroll) { $script:Scroll = $maxScroll }
+  if ($script:Scroll -lt 0) { $script:Scroll = 0 }
+  $sparkEnabled = $script:Snapshot.floating.sparkline -ne $false
+  $showSpark = $sparkEnabled -and ($body.Width -ge 270)
+
+  $separator = New-Object System.Drawing.Pen($script:ColorSeparator, 1)
+  try {
+    for ($i = 0; $i -lt $visibleRows; $i++) {
+      $index = $i + $script:Scroll
+      if ($index -ge $quotes.Count) { break }
+      $quote = $quotes[$index]
+      $rowTop = $body.Y + ($i * $rowHeight)
+      $rowRect = New-Object System.Drawing.Rectangle($body.X, $rowTop, $body.Width, $rowHeight)
+      $right = $rowRect.Right
+      $nameX = $rowRect.X + 3
+      if ($showSpark) {
+        $pctWidth = 50
+        $priceWidth = 68
+        $sparkWidth = 32
+        $pctX = $right - 2 - $pctWidth
+        $priceX = $pctX - 4 - $priceWidth
+        $sparkX = $priceX - 4 - $sparkWidth
+        $nameWidth = $sparkX - 6 - $nameX
+      } else {
+        $pctWidth = 56
+        $priceWidth = 72
+        $pctX = $right - 6 - $pctWidth
+        $priceX = $pctX - 6 - $priceWidth
+        $nameWidth = $priceX - 6 - $nameX
+      }
+
+      Draw-Text $Graphics ([string]$quote.name) $script:FontName $script:ColorText $nameX $rowTop $nameWidth $rowHeight 'Near'
+      $pctColor = Get-PctColor $quote.pct
+      if ($showSpark) {
+        $sparkRect = New-Object System.Drawing.Rectangle($sparkX, ($rowTop + 10), $sparkWidth, 16)
+        Draw-Sparkline $Graphics $sparkRect $quote.spark $pctColor
+      }
+      $decimals = 2
+      if ($null -ne $quote.decimals) { $decimals = [int]$quote.decimals }
+      Draw-Text $Graphics (Format-Price $quote.price $decimals) $script:FontPrice $script:ColorText $priceX $rowTop $priceWidth $rowHeight 'Far'
+      Draw-Text $Graphics (Format-Pct $quote.pct) $script:FontPct $pctColor $pctX $rowTop $pctWidth $rowHeight 'Far'
+
+      if ($index -lt ($quotes.Count - 1) -and $i -lt ($visibleRows - 1)) {
+        $y = $rowTop + $rowHeight - 1
+        $Graphics.DrawLine($separator, ($rowRect.X + 4), $y, ($rowRect.Right - 6), $y)
+      }
+    }
+  } finally {
+    $separator.Dispose()
+  }
+
+  if ($maxScroll -gt 0) {
+    $trackHeight = [Math]::Max(10, ($body.Height - 4))
+    $thumbHeight = [Math]::Max(12, [int]($trackHeight * $visibleRows / [Math]::Max(1, $quotes.Count)))
+    $thumbY = $body.Y + 2 + [int](($trackHeight - $thumbHeight) * $script:Scroll / [Math]::Max(1, $maxScroll))
+    $trackBrush = New-Object System.Drawing.SolidBrush($script:ColorSeparator)
+    $thumbBrush = New-Object System.Drawing.SolidBrush($script:ColorScroll)
+    try {
+      $Graphics.FillRectangle($trackBrush, ($body.Right - 2), ($body.Y + 2), 2, $trackHeight)
+      $Graphics.FillRectangle($thumbBrush, ($body.Right - 2), $thumbY, 2, $thumbHeight)
+    } finally {
+      $trackBrush.Dispose()
+      $thumbBrush.Dispose()
+    }
+  }
+}
+
+function Get-ResizeEdge {
+  param([int]$X, [int]$Y)
+  $w = $script:Form.ClientSize.Width
+  $h = $script:Form.ClientSize.Height
+  $margin = 7
+  $left = $X -lt $margin
+  $right = $X -gt ($w - $margin)
+  $top = $Y -lt $margin
+  $bottom = $Y -gt ($h - $margin)
+  if ($top -and $left) { return 'nw' }
+  if ($top -and $right) { return 'ne' }
+  if ($bottom -and $left) { return 'sw' }
+  if ($bottom -and $right) { return 'se' }
+  if ($top) { return 'n' }
+  if ($bottom) { return 's' }
+  if ($left) { return 'w' }
+  if ($right) { return 'e' }
+  return $null
+}
+
+function Set-EdgeCursor {
+  param([string]$Edge)
+  switch ($Edge) {
+    'n' { $script:Form.Cursor = [System.Windows.Forms.Cursors]::SizeNS }
+    's' { $script:Form.Cursor = [System.Windows.Forms.Cursors]::SizeNS }
+    'e' { $script:Form.Cursor = [System.Windows.Forms.Cursors]::SizeWE }
+    'w' { $script:Form.Cursor = [System.Windows.Forms.Cursors]::SizeWE }
+    'nw' { $script:Form.Cursor = [System.Windows.Forms.Cursors]::SizeNWSE }
+    'se' { $script:Form.Cursor = [System.Windows.Forms.Cursors]::SizeNWSE }
+    'ne' { $script:Form.Cursor = [System.Windows.Forms.Cursors]::SizeNESW }
+    'sw' { $script:Form.Cursor = [System.Windows.Forms.Cursors]::SizeNESW }
+    default { $script:Form.Cursor = [System.Windows.Forms.Cursors]::SizeAll }
+  }
+}
+
+function Apply-Snapshot {
+  param($Snapshot)
+  $script:Snapshot = $Snapshot
+  if ($null -ne $Snapshot.floating) {
+    $theme = if ($Snapshot.floating.theme -eq 'dark') { 'dark' } else { 'light' }
+    if ($theme -ne $script:ThemeName) { Set-Theme $theme }
+    if ($null -ne $script:Form) {
+      $top = [bool]$Snapshot.floating.alwaysOnTop
+      if ($script:Form.TopMost -ne $top) { $script:Form.TopMost = $top }
+      $opacity = [double]$Snapshot.floating.opacity
+      if ($opacity -ge 0.3 -and [Math]::Abs($script:Form.Opacity - $opacity) -gt 0.01) {
+        $script:Form.Opacity = $opacity
+      }
+    }
+  }
+  if ($null -ne $script:Timer -and $null -ne $Snapshot.settings -and $null -ne $Snapshot.settings.refreshSeconds) {
+    $interval = [int]$Snapshot.settings.refreshSeconds * 1000
+    if ($interval -ge 3000 -and $interval -le 60000 -and $script:Timer.Interval -ne $interval) {
+      $script:Timer.Interval = $interval
+    }
+  }
+  if ($null -ne $script:Form) { $script:Form.Invalidate() }
+}
+
+function Save-Bounds {
+  if ($null -eq $script:Form) { return }
+  try {
+    $payload = @{
+      x = $script:Form.Left
+      y = $script:Form.Top
+      width = $script:Form.Width
+      height = $script:Form.Height
+    }
+    Invoke-Api -Method POST -Path '/api/floating/config' -Body $payload | Out-Null
+  } catch {
+  }
+}
+
+function Release-Resources {
+  if ($script:Released) { return }
+  $script:Released = $true
+  try {
+    if ($null -ne $script:Timer) { $script:Timer.Stop() }
+  } catch {
+  }
+  try {
+    Remove-Item -LiteralPath $script:PidPath -Force -ErrorAction SilentlyContinue
+  } catch {
+  }
+  if ($script:MutexAcquired) {
+    try { $script:Mutex.ReleaseMutex() } catch {}
+    try { $script:Mutex.Dispose() } catch {}
+    $script:MutexAcquired = $false
+  }
+  Write-Log 'floating window stopped'
+}
+
+function Close-Floating {
+  if ($script:Closing) { return }
+  $script:Closing = $true
+  try {
+    Invoke-Api -Method POST -Path '/api/floating/closed' -Body @{} | Out-Null
+  } catch {
+  }
+  Save-Bounds
+  try { $script:Form.Close() } catch { [System.Windows.Forms.Application]::Exit() }
+}
+
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class AShareNative {
+    [DllImport("user32.dll")]
+    public static extern bool SetProcessDPIAware();
+}
+'@
+
+try { [AShareNative]::SetProcessDPIAware() | Out-Null } catch {}
+
+$script:Mutex = New-Object System.Threading.Mutex($false, 'Local\AShareMonitor.FloatingWindow')
+try {
+  $script:MutexAcquired = $script:Mutex.WaitOne(0)
+} catch [System.Threading.AbandonedMutexException] {
+  $script:MutexAcquired = $true
+}
+if (-not $script:MutexAcquired) {
+  Write-Log 'another floating window is already running'
+  exit 0
+}
+
+try {
+  $ready = $false
+  for ($i = 0; $i -lt 40; $i++) {
+    try {
+      $health = Invoke-RestMethod -Uri ($script:Base + '/health') -TimeoutSec 1 -UseBasicParsing -ErrorAction Stop
+      if ($health.ok) { $ready = $true; break }
+    } catch {
+    }
+    Start-Sleep -Milliseconds 200
+  }
+  if (-not $ready) {
+    Write-Log 'local bridge did not become ready'
+    exit 1
+  }
+
+  try {
+    $initial = Invoke-Api -Method GET -Path '/api/snapshot'
+    Apply-Snapshot $initial
+  } catch {
+    Write-Log ('initial snapshot failed: ' + $_.Exception.Message)
+  }
+
+  try {
+    $script:FontFamily = New-Object System.Drawing.FontFamily('Microsoft YaHei UI')
+  } catch {
+    try { $script:FontFamily = New-Object System.Drawing.FontFamily('Microsoft YaHei') }
+    catch { $script:FontFamily = New-Object System.Drawing.FontFamily('Segoe UI') }
+  }
+  try { $script:NumberFamily = New-Object System.Drawing.FontFamily('Segoe UI') }
+  catch { $script:NumberFamily = $script:FontFamily }
+
+  $script:FontName = New-Object System.Drawing.Font($script:FontFamily, [single]9.5, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Point)
+  $script:FontPrice = New-Object System.Drawing.Font($script:NumberFamily, [single]9.5, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Point)
+  $script:FontPct = New-Object System.Drawing.Font($script:NumberFamily, [single]8.5, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Point)
+  $script:FontSmall = New-Object System.Drawing.Font($script:FontFamily, [single]7.5, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Point)
+  $script:FontEmpty = New-Object System.Drawing.Font($script:FontFamily, [single]9, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Point)
+
+  $script:FormatLeft = New-Object System.Drawing.StringFormat
+  $script:FormatLeft.Alignment = [System.Drawing.StringAlignment]::Near
+  $script:FormatLeft.LineAlignment = [System.Drawing.StringAlignment]::Center
+  $script:FormatLeft.Trimming = [System.Drawing.StringTrimming]::EllipsisCharacter
+  $script:FormatLeft.FormatFlags = [System.Drawing.StringFormatFlags]::NoWrap
+  $script:FormatRight = New-Object System.Drawing.StringFormat
+  $script:FormatRight.Alignment = [System.Drawing.StringAlignment]::Far
+  $script:FormatRight.LineAlignment = [System.Drawing.StringAlignment]::Center
+  $script:FormatRight.Trimming = [System.Drawing.StringTrimming]::EllipsisCharacter
+  $script:FormatRight.FormatFlags = [System.Drawing.StringFormatFlags]::NoWrap
+  $script:FormatCenter = New-Object System.Drawing.StringFormat
+  $script:FormatCenter.Alignment = [System.Drawing.StringAlignment]::Center
+  $script:FormatCenter.LineAlignment = [System.Drawing.StringAlignment]::Center
+  $script:FormatCenter.Trimming = [System.Drawing.StringTrimming]::EllipsisCharacter
+  $script:FormatCenter.FormatFlags = [System.Drawing.StringFormatFlags]::NoWrap
+
+  $cfg = $null
+  if ($null -ne $script:Snapshot) { $cfg = $script:Snapshot.floating }
+  $width = 310
+  $height = 124
+  $x = $null
+  $y = $null
+  $alwaysOnTop = $true
+  $opacity = 1.0
+  $theme = 'light'
+  if ($null -ne $cfg) {
+    if ($null -ne $cfg.width) { $width = [int]$cfg.width }
+    if ($null -ne $cfg.height) { $height = [int]$cfg.height }
+    $x = $cfg.x
+    $y = $cfg.y
+    $alwaysOnTop = [bool]$cfg.alwaysOnTop
+    $opacity = [double]$cfg.opacity
+    if ($cfg.theme -eq 'dark') { $theme = 'dark' }
+  }
+  $width = [Math]::Min([Math]::Max($width, 260), 900)
+  $height = [Math]::Min([Math]::Max($height, 76), 900)
+  Set-Theme $theme
+
+  $virtual = [System.Windows.Forms.SystemInformation]::VirtualScreen
+  $defaultArea = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  $positionValid = $null -ne $x -and $null -ne $y
+  if ($positionValid) {
+    if ($x -lt ($virtual.Left - $width + 80) -or $x -gt ($virtual.Right - 80) -or $y -lt ($virtual.Top - 20) -or $y -gt ($virtual.Bottom - 40)) {
+      $positionValid = $false
+    }
+  }
+  if (-not $positionValid) {
+    $x = $defaultArea.Right - $width - 24
+    $y = $defaultArea.Bottom - $height - 24
+  }
+
+  $script:Form = New-Object System.Windows.Forms.Form
+  $form = $script:Form
+  $form.Text = 'A股盯盘'
+  $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
+  $form.ShowInTaskbar = $false
+  $form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
+  $form.MinimumSize = New-Object System.Drawing.Size(260, 76)
+  $form.Size = New-Object System.Drawing.Size($width, $height)
+  $form.Location = New-Object System.Drawing.Point([int]$x, [int]$y)
+  $form.TopMost = $alwaysOnTop
+  $form.Opacity = [Math]::Min([Math]::Max($opacity, 0.3), 1.0)
+  $form.BackColor = $script:ColorBg
+  $form.ForeColor = $script:ColorText
+  $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::None
+  $form.KeyPreview = $true
+  $prop = [System.Windows.Forms.Control].GetProperty('DoubleBuffered', [System.Reflection.BindingFlags]'Instance,NonPublic')
+  if ($null -ne $prop) { $prop.SetValue($form, $true) }
+
+  $form.add_Resize({
+    $w = $script:Form.ClientSize.Width
+    $h = $script:Form.ClientSize.Height
+    if ($w -gt 0 -and $h -gt 0) {
+      $path = New-RoundedPath (New-Object System.Drawing.Rectangle(0, 0, ($w - 1), ($h - 1))) 10
+      $old = $script:Form.Region
+      $script:Form.Region = New-Object System.Drawing.Region($path)
+      if ($null -ne $old) { $old.Dispose() }
+      $path.Dispose()
+    }
+    $script:Form.Invalidate()
+  })
+  $form.add_Paint({
+    param($sender, $eventArgs)
+    Draw-Window $eventArgs.Graphics
+  })
+  $form.add_MouseDown({
+    param($sender, $eventArgs)
+    if ($eventArgs.Button -ne [System.Windows.Forms.MouseButtons]::Left -or $script:Closing) { return }
+    $now = [Environment]::TickCount
+    $point = New-Object System.Drawing.Point($eventArgs.X, $eventArgs.Y)
+    $isDouble = (($now - $script:LastClickAt) -le [System.Windows.Forms.SystemInformation]::DoubleClickTime) -and
+      ([Math]::Abs($point.X - $script:LastClickPoint.X) -le 6) -and
+      ([Math]::Abs($point.Y - $script:LastClickPoint.Y) -le 6)
+    $script:LastClickAt = $now
+    $script:LastClickPoint = $point
+    if ($isDouble) {
+      Close-Floating
+      return
+    }
+    $edge = Get-ResizeEdge $eventArgs.X $eventArgs.Y
+    if ($null -ne $edge) {
+      $script:Interaction = 'resize'
+      $script:ResizeDir = $edge
+    } else {
+      $script:Interaction = 'move'
+      $script:ResizeDir = $null
+      $script:Form.Cursor = [System.Windows.Forms.Cursors]::SizeAll
+    }
+    $script:DragStart = [System.Windows.Forms.Cursor]::Position
+    $script:BoundsStart = $script:Form.Bounds
+    $script:Moved = $false
+    $script:Form.Capture = $true
+  })
+  $form.add_MouseMove({
+    param($sender, $eventArgs)
+    if ($script:Interaction -eq 'move') {
+      $delta = [System.Drawing.Point]::Subtract([System.Windows.Forms.Cursor]::Position, $script:DragStart)
+      if ($delta.X -ne 0 -or $delta.Y -ne 0) {
+        $script:Moved = $true
+        $script:Form.Location = New-Object System.Drawing.Point(($script:BoundsStart.X + $delta.X), ($script:BoundsStart.Y + $delta.Y))
+      }
+      return
+    }
+    if ($script:Interaction -eq 'resize') {
+      $delta = [System.Drawing.Point]::Subtract([System.Windows.Forms.Cursor]::Position, $script:DragStart)
+      $leftBound = $script:BoundsStart.Left
+      $topBound = $script:BoundsStart.Top
+      $rightBound = $script:BoundsStart.Right
+      $bottomBound = $script:BoundsStart.Bottom
+      if ($script:ResizeDir.Contains('w')) { $leftBound = [Math]::Min(($script:BoundsStart.Right - 260), ($script:BoundsStart.Left + $delta.X)) }
+      if ($script:ResizeDir.Contains('e')) { $rightBound = [Math]::Max(($script:BoundsStart.Left + 260), ($script:BoundsStart.Right + $delta.X)) }
+      if ($script:ResizeDir.Contains('n')) { $topBound = [Math]::Min(($script:BoundsStart.Bottom - 76), ($script:BoundsStart.Top + $delta.Y)) }
+      if ($script:ResizeDir.Contains('s')) { $bottomBound = [Math]::Max(($script:BoundsStart.Top + 76), ($script:BoundsStart.Bottom + $delta.Y)) }
+      if ($script:Form.Bounds.X -ne $leftBound -or $script:Form.Bounds.Y -ne $topBound -or $script:Form.Bounds.Width -ne ($rightBound - $leftBound) -or $script:Form.Bounds.Height -ne ($bottomBound - $topBound)) {
+        $script:Moved = $true
+        $script:Form.Bounds = New-Object System.Drawing.Rectangle($leftBound, $topBound, ($rightBound - $leftBound), ($bottomBound - $topBound))
+      }
+      return
+    }
+    $edge = Get-ResizeEdge $eventArgs.X $eventArgs.Y
+    Set-EdgeCursor $edge
+  })
+  $form.add_MouseUp({
+    param($sender, $eventArgs)
+    if ($null -ne $script:Interaction) {
+      $script:Interaction = $null
+      $script:ResizeDir = $null
+      $script:Form.Capture = $false
+      if ($script:Moved) {
+        Save-Bounds
+        $script:LastClickAt = 0
+      }
+      $script:Moved = $false
+      $script:Form.Invalidate()
+    }
+  })
+  $form.add_MouseWheel({
+    param($sender, $eventArgs)
+    if ($null -eq $script:Snapshot) { return }
+    $quotes = @(Get-SelectedQuotes)
+    if ($quotes.Count -eq 0) { return }
+    $bodyHeight = $script:Form.ClientSize.Height - 12
+    $visible = [Math]::Max(1, [int][Math]::Floor($bodyHeight / 36))
+    $maxScroll = [Math]::Max(0, $quotes.Count - $visible)
+    if ($eventArgs.Delta -gt 0) { $script:Scroll -= 1 } else { $script:Scroll += 1 }
+    $script:Scroll = [Math]::Min([Math]::Max($script:Scroll, 0), $maxScroll)
+    $script:Form.Invalidate()
+  })
+  $form.add_KeyDown({
+    param($sender, $eventArgs)
+    if ($eventArgs.KeyCode -eq [System.Windows.Forms.Keys]::Escape) { Close-Floating }
+  })
+  $form.add_FormClosing({
+    $script:Closing = $true
+    Save-Bounds
+    if ($null -ne $script:Timer) { $script:Timer.Stop() }
+    Release-Resources
+  })
+  $form.add_Shown({
+    $script:Form.Activate()
+    $script:Form.Invalidate()
+  })
+
+  $script:Timer = New-Object System.Windows.Forms.Timer
+  $script:Timer.Interval = 5000
+  if ($null -ne $script:Snapshot -and $null -ne $script:Snapshot.settings -and $null -ne $script:Snapshot.settings.refreshSeconds) {
+    $script:Timer.Interval = [Math]::Min([Math]::Max([int]$script:Snapshot.settings.refreshSeconds * 1000, 3000), 60000)
+  }
+  $script:Timer.add_Tick({
+    if ($script:Closing) { return }
+    try {
+      $next = Invoke-Api -Method GET -Path '/api/snapshot'
+      Apply-Snapshot $next
+      $script:Failures = 0
+    } catch {
+      $script:Failures += 1
+      if ($script:Failures -ge 25) {
+        Write-Log ('bridge unavailable for too long: ' + $_.Exception.Message)
+        Close-Floating
+        return
+      }
+    }
+    $script:Form.Invalidate()
+  })
+  $script:Timer.Start()
+
+  Set-Content -LiteralPath $script:PidPath -Value ([string]$PID) -Encoding ASCII
+  Write-Log ('floating window started on port ' + $Port)
+  [System.Windows.Forms.Application]::Run($form)
+} catch {
+  Write-Log ('fatal: ' + $_.Exception.ToString())
+  try {
+    [System.Windows.Forms.MessageBox]::Show(
+      ('悬浮窗启动失败：' + $_.Exception.Message),
+      'A股盯盘',
+      [System.Windows.Forms.MessageBoxButtons]::OK,
+      [System.Windows.Forms.MessageBoxIcon]::Error
+    ) | Out-Null
+  } catch {
+  }
+} finally {
+  Release-Resources
+}
