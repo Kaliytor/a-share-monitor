@@ -4,6 +4,26 @@
   "private": true,
   "type": "module",
   "description": "A-share watchlist and always-on-top desktop monitor for DSH",
+  "author": "Kaliytor",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kaliytor/a-share-monitor.git"
+  },
+  "homepage": "https://github.com/Kaliytor/a-share-monitor",
+  "bugs": {
+    "url": "https://github.com/Kaliytor/a-share-monitor/issues"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "dsh",
+    "a-share",
+    "stock",
+    "etf",
+    "eastmoney",
+    "desktop",
+    "floating-window"
+  ],
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -19,7 +39,8 @@
     "locale/*.json",
     "icon.svg",
     "README.md",
-    "INSTALL.md"
+    "INSTALL.md",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {

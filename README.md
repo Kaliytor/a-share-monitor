@@ -42,3 +42,7 @@ DSH 侧栏插件：查看 A 股指数、股票和 ETF 行情，并提供一个�
 - `client.js`：DSH Web 客户端侧栏入口与主面板。
 - `floating.ps1`：Windows 原生 WinForms 悬浮窗。
 - `locale/`、`icon.svg`：插件列表展示资源。
+
+## License
+
+MIT © 2026 Kaliytor
