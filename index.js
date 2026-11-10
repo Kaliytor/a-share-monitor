@@ -55,6 +55,24 @@ async function activate(ctx) {
   const sparkQueue = []
   const sparkQueued = new Set()
   let sparkActive = 0
+  let closing = false
+  let refreshTimer = null
+
+  function scheduleQuoteRefresh() {
+    if (closing) return
+    if (refreshTimer !== null) clearTimeout(refreshTimer)
+    const delay = Math.max(state.settings.refreshSeconds, 3) * 1000
+    refreshTimer = setTimeout(async () => {
+      refreshTimer = null
+      if (closing) return
+      try {
+        await loadQuotes(true)
+      } catch {
+        // A failed upstream poll keeps the previous cache and retries next interval.
+      }
+      if (!closing) scheduleQuoteRefresh()
+    }, delay)
+  }
 
   function persist() {
     const body = JSON.stringify(state, null, 2)
@@ -188,7 +206,9 @@ async function activate(ctx) {
   }
 
   function prefetchSparks() {
+    const selected = selectedSet()
     for (const instrument of state.instruments) {
+      if (!selected.has(instrument.secid)) continue
       const cached = trendCache.get(instrument.secid)
       if (cached === undefined || Date.now() - cached.at >= TREND_TTL_MS) queueSpark(instrument.secid)
     }
@@ -227,15 +247,20 @@ async function activate(ctx) {
   }
 
   /** Build the one stable payload both the sidebar and the native window consume. */
-  async function snapshot() {
+  async function snapshot(cachedOnly = false) {
     let quotes = []
     let dataError = null
-    try {
-      quotes = await loadQuotes()
-    } catch (error) {
-      dataError = error instanceof Error ? error.message : String(error)
-      if (quoteCache.data !== null && quoteCache.key === quoteKey()) {
-        quotes = quoteCache.data
+    if (cachedOnly && quoteCache.data !== null && quoteCache.key === quoteKey()) {
+      quotes = quoteCache.data
+      dataError = quoteCache.error
+    } else {
+      try {
+        quotes = await loadQuotes()
+      } catch (error) {
+        dataError = error instanceof Error ? error.message : String(error)
+        if (quoteCache.data !== null && quoteCache.key === quoteKey()) {
+          quotes = quoteCache.data
+        }
       }
     }
     prefetchSparks()
@@ -304,6 +329,7 @@ async function activate(ctx) {
       const value = Number(body.refreshSeconds)
       if (!Number.isFinite(value)) throw httpError('刷新间隔无效', 400)
       state.settings.refreshSeconds = Math.min(Math.max(Math.round(value), 3), 60)
+      scheduleQuoteRefresh()
     }
     const floating = body.floating
     if (floating !== undefined) {
@@ -352,7 +378,7 @@ async function activate(ctx) {
    * native window and the sidebar can never drift onto different logic.
    */
   async function dispatch(method, path, query, body) {
-    if (method === 'GET' && path === '/snapshot') return snapshot()
+    if (method === 'GET' && path === '/snapshot') return snapshot(query.get('cached') === '1')
     if (method === 'GET' && path === '/search') {
       const q = query.get('q') ?? ''
       return { results: await searchInstruments(q) }
@@ -547,6 +573,11 @@ async function activate(ctx) {
   })
 
   ctx.effect(() => () => {
+    closing = true
+    if (refreshTimer !== null) {
+      clearTimeout(refreshTimer)
+      refreshTimer = null
+    }
     disposeRoute()
     stopFloating()
     broker.close()
@@ -556,6 +587,7 @@ async function activate(ctx) {
   // Kick off the first quote and sparkline request before the first user poll.
   void loadQuotes().catch(() => {})
   prefetchSparks()
+  scheduleQuoteRefresh()
 
   if (state.settings.floating.openOnStart) {
     const timer = setTimeout(() => {

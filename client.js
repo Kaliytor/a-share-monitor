@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/a-share-monitor',
+  id: 'dsh-plugin-a-share-monitor',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -11,6 +11,7 @@ window.__ModuleLoader__.load({
     const MESSAGES = {
       zh: {
         panel: 'A股盯盘',
+        panelShort: 'A股',
         kicker: 'A 股实时盯盘',
         subtitle: '免费公开行情 · 东方财富',
         add: '添加品种',
@@ -105,6 +106,7 @@ window.__ModuleLoader__.load({
       },
       en: {
         panel: 'A-share monitor',
+        panelShort: 'A-share',
         kicker: 'A-SHARE WATCH',
         subtitle: 'Free public quotes · Eastmoney',
         add: 'Add symbol',
@@ -471,11 +473,11 @@ window.__ModuleLoader__.load({
       const geometry = React.useMemo(() => {
         if (points.length < 2) return null
         const W = 640
-        const H = 260
+        const H = 300
         const left = 10
         const right = 58
-        const top = 16
-        const bottom = 30
+        const top = 20
+        const bottom = 34
         const plotW = W - left - right
         const plotH = H - top - bottom
         const values = points.map((point) => Number(point.p)).filter(Number.isFinite)
@@ -591,19 +593,42 @@ window.__ModuleLoader__.load({
       )
     }
 
+    const CandleLayer = React.memo(function CandleLayer({ candles, geometry }) {
+      return h(
+        React.Fragment,
+        null,
+        ...candles.map((candle, index) => {
+          const x = geometry.xAt(index)
+          const up = candle.close >= candle.open
+          const openY = geometry.yAt(candle.open)
+          const closeY = geometry.yAt(candle.close)
+          const bodyY = Math.min(openY, closeY)
+          const bodyH = Math.max(1.4, Math.abs(closeY - openY))
+          const volumeH = Math.max(1, ((candle.volume || 0) / geometry.volumeMax) * (geometry.volumeBottom - geometry.volumeTop))
+          return h(
+            'g',
+            { key: candle.date, className: up ? 'asm-candleUp' : 'asm-candleDown' },
+            h('line', { x1: x, x2: x, y1: geometry.yAt(candle.high), y2: geometry.yAt(candle.low), className: 'asm-wick' }),
+            h('rect', { x: x - geometry.body / 2, y: bodyY, width: geometry.body, height: bodyH, rx: 0.8, className: 'asm-candleBody' }),
+            h('rect', { x: x - geometry.body / 2, y: geometry.volumeBottom - volumeH, width: geometry.body, height: volumeH, className: 'asm-volumeBar' }),
+          )
+        }),
+      )
+    })
+
     function CandleChart({ detail, quote }) {
       const [hover, setHover] = React.useState(null)
       const candles = detail && Array.isArray(detail.candles) ? detail.candles : []
       const geometry = React.useMemo(() => {
         if (candles.length < 2) return null
         const W = 640
-        const H = 310
+        const H = 340
         const left = 10
         const right = 58
-        const top = 14
-        const priceBottom = 224
-        const volumeTop = 242
-        const volumeBottom = 292
+        const top = 16
+        const priceBottom = 248
+        const volumeTop = 266
+        const volumeBottom = 318
         const plotW = W - left - right
         const plotH = priceBottom - top
         let min = Math.min(...candles.map((candle) => candle.low))
@@ -658,22 +683,7 @@ window.__ModuleLoader__.load({
           },
           h('line', { x1: geometry.left, x2: geometry.W - geometry.right, y1: geometry.top, y2: geometry.top, className: 'asm-gridLine' }),
           h('line', { x1: geometry.left, x2: geometry.W - geometry.right, y1: geometry.volumeBottom, y2: geometry.volumeBottom, className: 'asm-gridLine' }),
-          ...candles.map((candle, index) => {
-            const x = geometry.xAt(index)
-            const up = candle.close >= candle.open
-            const openY = geometry.yAt(candle.open)
-            const closeY = geometry.yAt(candle.close)
-            const bodyY = Math.min(openY, closeY)
-            const bodyH = Math.max(1.4, Math.abs(closeY - openY))
-            const volumeH = Math.max(1, ((candle.volume || 0) / geometry.volumeMax) * (geometry.volumeBottom - geometry.volumeTop))
-            return h(
-              'g',
-              { key: candle.date, className: up ? 'asm-candleUp' : 'asm-candleDown' },
-              h('line', { x1: x, x2: x, y1: geometry.yAt(candle.high), y2: geometry.yAt(candle.low), className: 'asm-wick' }),
-              h('rect', { x: x - geometry.body / 2, y: bodyY, width: geometry.body, height: bodyH, rx: 0.8, className: 'asm-candleBody' }),
-              h('rect', { x: x - geometry.body / 2, y: geometry.volumeBottom - volumeH, width: geometry.body, height: volumeH, className: 'asm-volumeBar' }),
-            )
-          }),
+          h(CandleLayer, { candles, geometry }),
           h('text', { x: geometry.W - geometry.right + 6, y: geometry.top + 5, className: 'asm-axisText' }, numberText(geometry.max, 2)),
           h('text', { x: geometry.W - geometry.right + 6, y: geometry.priceBottom, className: 'asm-axisText' }, numberText(geometry.min, 2)),
           ...geometry.xLabels.map((label, index) =>
@@ -1611,6 +1621,7 @@ window.__ModuleLoader__.load({
   position: relative;
   height: 100%;
   min-height: 100%;
+  overflow-x: hidden;
   overflow-y: auto;
   background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-primary);
@@ -1621,6 +1632,7 @@ window.__ModuleLoader__.load({
 .asm-wrap {
   width: 100%;
   max-width: 1240px;
+  min-width: 0;
   margin: 0 auto;
   padding: 28px 32px 64px;
 }
@@ -1835,12 +1847,12 @@ window.__ModuleLoader__.load({
   transition: transform .17s ease, background .17s ease;
 }
 .asm-switch.is-on .asm-switchThumb { transform: translateX(15px); background: var(--dsw-alias-bg-base); }
-.asm-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(330px, 1fr); gap: 16px; align-items: start; }
-.asm-tableCard { min-width: 0; overflow: hidden; }
-.asm-table { width: 100%; }
+.asm-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(330px, 1fr); gap: 16px; align-items: start; min-width: 0; }
+.asm-tableCard { min-width: 0; max-width: 100%; overflow: hidden; }
+.asm-table { width: 100%; min-width: 0; }
 .asm-tableHead, .asm-row {
   display: grid;
-  grid-template-columns: minmax(150px, 1.5fr) 94px 100px 98px 100px;
+  grid-template-columns: minmax(140px, 1.5fr) minmax(82px, 0.7fr) minmax(86px, 0.75fr) minmax(88px, 0.7fr) 96px;
   align-items: center;
   gap: 8px;
 }
@@ -1878,7 +1890,7 @@ window.__ModuleLoader__.load({
 .asm-symbolName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary); }
 .asm-symbolMeta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-secondary); font-size: 10px; }
 .asm-typeTag { padding: 1px 6px; border-radius: 5px; color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-bg-layer-2); font-size: 10px; font-weight: 500; white-space: nowrap; }
-.asm-num { text-align: right; font-variant-numeric: tabular-nums; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-primary); }
+.asm-num { min-width: 0; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-primary); }
 .asm-alignRight { text-align: right; }
 .asm-changeCell { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; font-variant-numeric: tabular-nums; }
 .asm-changeBadge { display: inline-block; min-width: 58px; padding: 3px 7px; border-radius: 6px; text-align: center; font-size: 11px; font-weight: 700; background: var(--dsw-alias-bg-layer-2); }
@@ -1921,7 +1933,7 @@ window.__ModuleLoader__.load({
 .asm-emptyIcon { display: grid; place-items: center; width: 44px; height: 44px; border-radius: 12px; color: var(--dsw-alias-brand-primary); background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent); }
 .asm-empty strong { color: var(--dsw-alias-label-primary); font-size: 13px; }
 .asm-empty .asm-btn { margin-top: 8px; }
-.asm-detailCard { min-width: 0; overflow: hidden; }
+.asm-detailCard { min-width: 0; max-width: 100%; overflow: hidden; }
 .asm-detailHead { align-items: flex-start; }
 .asm-detailIdentity { min-width: 0; }
 .asm-detailNameRow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -1938,7 +1950,7 @@ window.__ModuleLoader__.load({
 .asm-inlineToggle { display: inline-flex; align-items: center; gap: 8px; color: var(--dsw-alias-label-secondary); font-size: 10px; }
 .asm-chartSection { padding: 12px 18px 0; }
 .asm-chartWrap { position: relative; overflow: hidden; border: 1px solid var(--dsw-alias-border-l1); border-radius: 11px; background: var(--dsw-alias-bg-layer-2); }
-.asm-chartSvg { display: block; width: 100%; height: auto; min-height: 170px; color: var(--dsw-alias-brand-primary); }
+.asm-chartSvg { display: block; width: 100%; height: auto; min-height: 210px; color: var(--dsw-alias-brand-primary); }
 .asm-chart.is-up .asm-chartSvg { color: var(--dsw-alias-state-error-primary); }
 .asm-chart.is-down .asm-chartSvg { color: var(--dsw-alias-state-success-primary); }
 .asm-chartLine { fill: none; stroke: currentColor; stroke-width: 1.7; vector-effect: non-scaling-stroke; }
@@ -1947,10 +1959,10 @@ window.__ModuleLoader__.load({
 .asm-baseline { stroke: var(--dsw-alias-border-l2); stroke-width: 1; stroke-dasharray: 4 4; opacity: .7; }
 .asm-crosshair { stroke: var(--dsw-alias-label-secondary); stroke-width: 1; stroke-dasharray: 3 3; opacity: .65; }
 .asm-hoverDot { fill: currentColor; stroke: var(--dsw-alias-bg-layer-1); stroke-width: 1.5; }
-.asm-axisText { fill: var(--dsw-alias-label-secondary); font-size: 10px; font-variant-numeric: tabular-nums; }
+.asm-axisText { fill: var(--dsw-alias-label-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
 .asm-tooltipBox { fill: var(--dsw-alias-bg-overlay); stroke: var(--dsw-alias-border-l2); stroke-width: 1; }
-.asm-tooltipTitle { fill: var(--dsw-alias-label-secondary); font-size: 9px; }
-.asm-tooltipValue { fill: var(--dsw-alias-label-primary); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.asm-tooltipTitle { fill: var(--dsw-alias-label-secondary); font-size: 11px; }
+.asm-tooltipValue { fill: var(--dsw-alias-label-primary); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .asm-chartEmpty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 200px; color: var(--dsw-alias-label-secondary); font-size: 11px; }
 .asm-chartLoading { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 200px; color: var(--dsw-alias-label-secondary); font-size: 11px; }
 .asm-chartCaption { margin-top: 6px; color: var(--dsw-alias-label-secondary); font-size: 9px; text-align: right; }
@@ -2075,10 +2087,19 @@ window.__ModuleLoader__.load({
   .asm-detailPrice { align-items: flex-start; }
   .asm-detailToolbar { align-items: flex-start; }
 }
-@media (max-width: 470px) {
-  .asm-tableHead, .asm-row { grid-template-columns: minmax(110px, 1fr) 76px 80px 58px; gap: 5px; }
+@media (max-width: 560px) {
+  .asm-tableHead, .asm-row { grid-template-columns: minmax(90px, 1fr) 70px 76px 40px; gap: 4px; }
+  .asm-row { padding: 5px 9px; min-height: 54px; }
+  .asm-tableHead { padding: 7px 9px; }
+  .asm-num { font-size: 11px; }
+  .asm-changeBadge { min-width: 50px; padding: 2px 4px; font-size: 10px; }
   .asm-changeAbs { display: none; }
-  .asm-rowActions .asm-iconBtn { width: 19px; }
+  .asm-rowActions .asm-iconBtn { width: 18px; }
+  .asm-symbolName { font-size: 12px; }
+}
+@media (max-width: 470px) {
+  .asm-tableHead, .asm-row { grid-template-columns: minmax(88px, 1fr) 68px 74px 38px; gap: 4px; }
+  .asm-rowActions .asm-iconBtn { width: 18px; }
   .asm-floatControls { gap: 10px 14px; }
   .asm-overlay { padding: 10px; }
 }
@@ -2108,7 +2129,7 @@ window.__ModuleLoader__.load({
               id: PANEL_ID,
               order: 5,
               locale: NS,
-              label: () => t('panel'),
+              label: () => t('panelShort'),
             },
             SidebarIcon,
           ),

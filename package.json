@@ -1,7 +1,6 @@
 {
-  "name": "@local/a-share-monitor",
+  "name": "dsh-plugin-a-share-monitor",
   "version": "0.1.0",
-  "private": true,
   "type": "module",
   "description": "A-share watchlist and always-on-top desktop monitor for DSH",
   "author": "Kaliytor",
@@ -42,6 +41,12 @@
     "INSTALL.md",
     "LICENSE"
   ],
+  "engines": {
+    "dsh": "^0.2.2-rc.1"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"

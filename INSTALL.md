@@ -14,21 +14,21 @@
 
 ## 安装方式一：本地目录（推荐）
 
-1. 把 `a-share-monitor-0.1.0.zip` 解压。
-2. 解压后应得到一个 **`a-share-monitor` 文件夹**，文件夹里直接有 `package.json`、`index.js`、`client.js`、`floating.ps1`。
+1. 把 `dsh-plugin-a-share-monitor-0.1.0.zip` 解压。
+2. 解压后应得到一个 **`dsh-plugin-a-share-monitor` 文件夹**，文件夹里直接有 `package.json`、`index.js`、`client.js`、`floating.ps1`。
 3. 打开 DSH 左侧栏的 **插件**。
 4. 点击 **添加插件 → 安装第三方插件 → 本地目录**。
-5. 选择解压后的 `a-share-monitor` 文件夹（不是 zip 文件）。
+5. 选择解压后的 `dsh-plugin-a-share-monitor` 文件夹（不是 zip 文件）。
 6. DSH 会自动安装并启用。若提示需要重启，请按提示重启 DSH。
 7. 刷新 DSH 页面，左侧栏会出现 **A股盯盘**。
 
-> 本地目录安装通常会链接到解压目录。安装后请不要移动或删除解压出来的 `a-share-monitor` 文件夹；如果想避免这个限制，使用下面的 tgz 安装方式，让 Agent 把包复制进 DSH profile。
+> 本地目录安装通常会链接到解压目录。安装后请不要移动或删除解压出来的 `dsh-plugin-a-share-monitor` 文件夹；如果想避免这个限制，使用下面的 tgz 安装方式，让 Agent 把包复制进 DSH profile。
 
 也可以把解压后的绝对路径发给 DSH 里的 Agent，请它用本地 bundle 方式安装。
 
 ## 安装方式二：tgz（适合让 Agent 安装）
 
-压缩包内同时提供 `a-share-monitor-0.1.0.tgz`。
+压缩包内同时提供 `dsh-plugin-a-share-monitor-0.1.0.tgz`。
 
 把 tgz 的绝对路径发给 DSH Agent，并要求使用 `plugin_manager` 的 `install_bundle` 安装该 tgz。普通手动安装建议使用上面的“本地目录”方式。
 

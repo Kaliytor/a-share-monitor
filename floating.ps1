@@ -8,6 +8,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Net.Http
 
 [System.Windows.Forms.Application]::EnableVisualStyles()
 [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false)
@@ -35,6 +36,10 @@ $script:MutexAcquired = $false
 $script:Form = $null
 $script:Timer = $null
 $script:ThemeName = 'light'
+$script:Scale = 1.0
+$script:HttpClient = $null
+$script:PendingSnapshot = $null
+$script:CachedSnapshotUrl = "$script:Base/api/snapshot?cached=1"
 
 function Write-Log {
   param([string]$Message)
@@ -145,7 +150,7 @@ function Draw-RoundedBorder {
   param($Graphics, $Color, [System.Drawing.Rectangle]$Rect, [single]$Radius)
   if ($Rect.Width -le 1 -or $Rect.Height -le 1) { return }
   $path = New-RoundedPath $Rect $Radius
-  $pen = New-Object System.Drawing.Pen($Color, 1)
+  $pen = New-Object System.Drawing.Pen($Color, [single][Math]::Max(1.0, $script:Scale))
   try {
     $Graphics.DrawPath($pen, $path)
   } finally {
@@ -184,16 +189,20 @@ function Draw-Text {
 
 function Draw-Sparkline {
   param($Graphics, [System.Drawing.Rectangle]$Rect, $Values, $Color)
-  $numbers = @()
+  $numbers = New-Object System.Collections.ArrayList
+  $min = [double]::MaxValue
+  $max = [double]::MinValue
   foreach ($value in @($Values)) {
     if ($null -ne $value) {
       $number = [double]$value
-      if (-not [double]::IsNaN($number) -and -not [double]::IsInfinity($number)) { $numbers += $number }
+      if (-not [double]::IsNaN($number) -and -not [double]::IsInfinity($number)) {
+        [void]$numbers.Add($number)
+        if ($number -lt $min) { $min = $number }
+        if ($number -gt $max) { $max = $number }
+      }
     }
   }
   if ($numbers.Count -lt 2) { return }
-  $min = ($numbers | Measure-Object -Minimum).Minimum
-  $max = ($numbers | Measure-Object -Maximum).Maximum
   $range = $max - $min
   if ($range -le 0) { $range = 0.01 }
   $points = [System.Drawing.PointF[]]::new($numbers.Count)
@@ -203,7 +212,7 @@ function Draw-Sparkline {
     $points[$i] = [System.Drawing.PointF]::new([single]$x, [single]$y)
   }
   $path = New-Object System.Drawing.Drawing2D.GraphicsPath
-  $pen = New-Object System.Drawing.Pen($Color, 1.25)
+  $pen = New-Object System.Drawing.Pen($Color, [single][Math]::Max(1.0, (1.25 * $script:Scale)))
   try {
     $path.AddLines($points)
     $Graphics.DrawPath($pen, $path)
@@ -240,8 +249,9 @@ function Draw-EmptyState {
     $title = '未选择品种'
     $subtitle = '在主面板中选择要显示的内容'
   }
-  Draw-Text $Graphics $title $script:FontEmpty $script:ColorText $Rect.X ($Rect.Y + ($Rect.Height / 2) - 17) $Rect.Width 18 'Center'
-  Draw-Text $Graphics $subtitle $script:FontSmall $script:ColorMuted $Rect.X ($Rect.Y + ($Rect.Height / 2) + 3) $Rect.Width 16 'Center'
+  $scale = $script:Scale
+  Draw-Text $Graphics $title $script:FontEmpty $script:ColorText $Rect.X ($Rect.Y + ($Rect.Height / 2) - (17 * $scale)) $Rect.Width (18 * $scale) 'Center'
+  Draw-Text $Graphics $subtitle $script:FontSmall $script:ColorMuted $Rect.X ($Rect.Y + ($Rect.Height / 2) + (3 * $scale)) $Rect.Width (16 * $scale) 'Center'
 }
 
 function Draw-Window {
@@ -251,14 +261,15 @@ function Draw-Window {
   $w = $form.ClientSize.Width
   $h = $form.ClientSize.Height
   if ($w -le 0 -or $h -le 0) { return }
+  $scale = $script:Scale
   $Graphics.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
-  $Graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::ClearTypeGridFit
+  $Graphics.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
   $Graphics.Clear($script:ColorBg)
 
   $borderColor = if ($script:Failures -gt 0) { $script:ColorWarn } else { $script:ColorBorder }
-  Draw-RoundedBorder $Graphics $borderColor (New-Object System.Drawing.Rectangle(0, 0, ($w - 1), ($h - 1))) 10
+  Draw-RoundedBorder $Graphics $borderColor (New-Object System.Drawing.Rectangle(0, 0, ($w - 1), ($h - 1))) ([single](10 * $scale))
 
-  $pad = 6
+  $pad = [int][Math]::Round(6 * $scale)
   $body = New-Object System.Drawing.Rectangle($pad, $pad, ($w - ($pad * 2)), ($h - ($pad * 2)))
   $quotes = @(Get-SelectedQuotes)
   if ($quotes.Count -eq 0) {
@@ -266,15 +277,15 @@ function Draw-Window {
     return
   }
 
-  $rowHeight = 36
+  $rowHeight = [int][Math]::Round(36 * $scale)
   $visibleRows = [Math]::Max(1, [int][Math]::Floor($body.Height / $rowHeight))
   $maxScroll = [Math]::Max(0, $quotes.Count - $visibleRows)
   if ($script:Scroll -gt $maxScroll) { $script:Scroll = $maxScroll }
   if ($script:Scroll -lt 0) { $script:Scroll = 0 }
   $sparkEnabled = $script:Snapshot.floating.sparkline -ne $false
-  $showSpark = $sparkEnabled -and ($body.Width -ge 270)
+  $showSpark = $sparkEnabled -and ($body.Width -ge [int][Math]::Round(270 * $scale))
 
-  $separator = New-Object System.Drawing.Pen($script:ColorSeparator, 1)
+  $separator = New-Object System.Drawing.Pen($script:ColorSeparator, [single][Math]::Max(1.0, $scale))
   try {
     for ($i = 0; $i -lt $visibleRows; $i++) {
       $index = $i + $script:Scroll
@@ -283,27 +294,27 @@ function Draw-Window {
       $rowTop = $body.Y + ($i * $rowHeight)
       $rowRect = New-Object System.Drawing.Rectangle($body.X, $rowTop, $body.Width, $rowHeight)
       $right = $rowRect.Right
-      $nameX = $rowRect.X + 3
+      $nameX = $rowRect.X + [int][Math]::Round(3 * $scale)
       if ($showSpark) {
-        $pctWidth = 50
-        $priceWidth = 68
-        $sparkWidth = 32
-        $pctX = $right - 2 - $pctWidth
-        $priceX = $pctX - 4 - $priceWidth
-        $sparkX = $priceX - 4 - $sparkWidth
-        $nameWidth = $sparkX - 6 - $nameX
+        $pctWidth = [int][Math]::Round(50 * $scale)
+        $priceWidth = [int][Math]::Round(68 * $scale)
+        $sparkWidth = [int][Math]::Round(32 * $scale)
+        $pctX = $right - [int][Math]::Round(2 * $scale) - $pctWidth
+        $priceX = $pctX - [int][Math]::Round(4 * $scale) - $priceWidth
+        $sparkX = $priceX - [int][Math]::Round(4 * $scale) - $sparkWidth
+        $nameWidth = $sparkX - [int][Math]::Round(6 * $scale) - $nameX
       } else {
-        $pctWidth = 56
-        $priceWidth = 72
-        $pctX = $right - 6 - $pctWidth
-        $priceX = $pctX - 6 - $priceWidth
-        $nameWidth = $priceX - 6 - $nameX
+        $pctWidth = [int][Math]::Round(56 * $scale)
+        $priceWidth = [int][Math]::Round(72 * $scale)
+        $pctX = $right - [int][Math]::Round(6 * $scale) - $pctWidth
+        $priceX = $pctX - [int][Math]::Round(6 * $scale) - $priceWidth
+        $nameWidth = $priceX - [int][Math]::Round(6 * $scale) - $nameX
       }
 
       Draw-Text $Graphics ([string]$quote.name) $script:FontName $script:ColorText $nameX $rowTop $nameWidth $rowHeight 'Near'
       $pctColor = Get-PctColor $quote.pct
       if ($showSpark) {
-        $sparkRect = New-Object System.Drawing.Rectangle($sparkX, ($rowTop + 10), $sparkWidth, 16)
+        $sparkRect = New-Object System.Drawing.Rectangle($sparkX, ($rowTop + [int][Math]::Round(10 * $scale)), $sparkWidth, [int][Math]::Round(16 * $scale))
         Draw-Sparkline $Graphics $sparkRect $quote.spark $pctColor
       }
       $decimals = 2
@@ -313,7 +324,7 @@ function Draw-Window {
 
       if ($index -lt ($quotes.Count - 1) -and $i -lt ($visibleRows - 1)) {
         $y = $rowTop + $rowHeight - 1
-        $Graphics.DrawLine($separator, ($rowRect.X + 4), $y, ($rowRect.Right - 6), $y)
+        $Graphics.DrawLine($separator, ($rowRect.X + [int][Math]::Round(4 * $scale)), $y, ($rowRect.Right - [int][Math]::Round(6 * $scale)), $y)
       }
     }
   } finally {
@@ -321,14 +332,15 @@ function Draw-Window {
   }
 
   if ($maxScroll -gt 0) {
-    $trackHeight = [Math]::Max(10, ($body.Height - 4))
-    $thumbHeight = [Math]::Max(12, [int]($trackHeight * $visibleRows / [Math]::Max(1, $quotes.Count)))
-    $thumbY = $body.Y + 2 + [int](($trackHeight - $thumbHeight) * $script:Scroll / [Math]::Max(1, $maxScroll))
+    $trackHeight = [Math]::Max(10, ($body.Height - [int][Math]::Round(4 * $scale)))
+    $thumbHeight = [Math]::Max([int][Math]::Round(12 * $scale), [int]($trackHeight * $visibleRows / [Math]::Max(1, $quotes.Count)))
+    $thumbY = $body.Y + [int][Math]::Round(2 * $scale) + [int](($trackHeight - $thumbHeight) * $script:Scroll / [Math]::Max(1, $maxScroll))
+    $scrollWidth = [Math]::Max(2, [int][Math]::Round(2 * $scale))
     $trackBrush = New-Object System.Drawing.SolidBrush($script:ColorSeparator)
     $thumbBrush = New-Object System.Drawing.SolidBrush($script:ColorScroll)
     try {
-      $Graphics.FillRectangle($trackBrush, ($body.Right - 2), ($body.Y + 2), 2, $trackHeight)
-      $Graphics.FillRectangle($thumbBrush, ($body.Right - 2), $thumbY, 2, $thumbHeight)
+      $Graphics.FillRectangle($trackBrush, ($body.Right - $scrollWidth), ($body.Y + [int][Math]::Round(2 * $scale)), $scrollWidth, $trackHeight)
+      $Graphics.FillRectangle($thumbBrush, ($body.Right - $scrollWidth), $thumbY, $scrollWidth, $thumbHeight)
     } finally {
       $trackBrush.Dispose()
       $thumbBrush.Dispose()
@@ -340,7 +352,7 @@ function Get-ResizeEdge {
   param([int]$X, [int]$Y)
   $w = $script:Form.ClientSize.Width
   $h = $script:Form.ClientSize.Height
-  $margin = 7
+  $margin = [int][Math]::Round(7 * $script:Scale)
   $left = $X -lt $margin
   $right = $X -gt ($w - $margin)
   $top = $Y -lt $margin
@@ -386,12 +398,6 @@ function Apply-Snapshot {
       }
     }
   }
-  if ($null -ne $script:Timer -and $null -ne $Snapshot.settings -and $null -ne $Snapshot.settings.refreshSeconds) {
-    $interval = [int]$Snapshot.settings.refreshSeconds * 1000
-    if ($interval -ge 3000 -and $interval -le 60000 -and $script:Timer.Interval -ne $interval) {
-      $script:Timer.Interval = $interval
-    }
-  }
   if ($null -ne $script:Form) { $script:Form.Invalidate() }
 }
 
@@ -401,8 +407,8 @@ function Save-Bounds {
     $payload = @{
       x = $script:Form.Left
       y = $script:Form.Top
-      width = $script:Form.Width
-      height = $script:Form.Height
+      width = [Math]::Max(1, [int][Math]::Round($script:Form.Width / $script:Scale))
+      height = [Math]::Max(1, [int][Math]::Round($script:Form.Height / $script:Scale))
     }
     Invoke-Api -Method POST -Path '/api/floating/config' -Body $payload | Out-Null
   } catch {
@@ -414,6 +420,10 @@ function Release-Resources {
   $script:Released = $true
   try {
     if ($null -ne $script:Timer) { $script:Timer.Stop() }
+  } catch {
+  }
+  try {
+    if ($null -ne $script:HttpClient) { $script:HttpClient.Dispose() }
   } catch {
   }
   try {
@@ -431,10 +441,6 @@ function Release-Resources {
 function Close-Floating {
   if ($script:Closing) { return }
   $script:Closing = $true
-  try {
-    Invoke-Api -Method POST -Path '/api/floating/closed' -Body @{} | Out-Null
-  } catch {
-  }
   Save-Bounds
   try { $script:Form.Close() } catch { [System.Windows.Forms.Application]::Exit() }
 }
@@ -445,10 +451,21 @@ using System.Runtime.InteropServices;
 public static class AShareNative {
     [DllImport("user32.dll")]
     public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")]
+    public static extern uint GetDpiForSystem();
 }
 '@
 
 try { [AShareNative]::SetProcessDPIAware() | Out-Null } catch {}
+$systemDpi = 96
+try {
+  $systemDpi = [int][AShareNative]::GetDpiForSystem()
+} catch {
+  $systemDpi = 96
+}
+if ($systemDpi -le 0) { $systemDpi = 96 }
+$script:Scale = [Math]::Max(1.0, ([double]$systemDpi / 96.0))
+Write-Log ("dpi=" + $systemDpi + " scale=" + $script:Scale.ToString('0.00'))
 
 $script:Mutex = New-Object System.Threading.Mutex($false, 'Local\AShareMonitor.FloatingWindow')
 try {
@@ -459,6 +476,15 @@ try {
 if (-not $script:MutexAcquired) {
   Write-Log 'another floating window is already running'
   exit 0
+}
+
+try {
+  $script:HttpClient = New-Object System.Net.Http.HttpClient
+  $script:HttpClient.Timeout = [TimeSpan]::FromSeconds(5)
+  $script:HttpClient.DefaultRequestHeaders.Add('X-AShare-Token', $Token)
+} catch {
+  Write-Log ('http client setup failed: ' + $_.Exception.Message)
+  $script:HttpClient = $null
 }
 
 try {
@@ -492,11 +518,12 @@ try {
   try { $script:NumberFamily = New-Object System.Drawing.FontFamily('Segoe UI') }
   catch { $script:NumberFamily = $script:FontFamily }
 
-  $script:FontName = New-Object System.Drawing.Font($script:FontFamily, [single]9.5, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Point)
-  $script:FontPrice = New-Object System.Drawing.Font($script:NumberFamily, [single]9.5, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Point)
-  $script:FontPct = New-Object System.Drawing.Font($script:NumberFamily, [single]8.5, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Point)
-  $script:FontSmall = New-Object System.Drawing.Font($script:FontFamily, [single]7.5, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Point)
-  $script:FontEmpty = New-Object System.Drawing.Font($script:FontFamily, [single]9, [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Point)
+  $fontScale = $script:Scale * (4.0 / 3.0)
+  $script:FontName = New-Object System.Drawing.Font($script:FontFamily, [single](9.5 * $fontScale), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+  $script:FontPrice = New-Object System.Drawing.Font($script:NumberFamily, [single](9.5 * $fontScale), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+  $script:FontPct = New-Object System.Drawing.Font($script:NumberFamily, [single](8.5 * $fontScale), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
+  $script:FontSmall = New-Object System.Drawing.Font($script:FontFamily, [single](7.5 * $fontScale), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+  $script:FontEmpty = New-Object System.Drawing.Font($script:FontFamily, [single](9 * $fontScale), [System.Drawing.FontStyle]::Bold, [System.Drawing.GraphicsUnit]::Pixel)
 
   $script:FormatLeft = New-Object System.Drawing.StringFormat
   $script:FormatLeft.Alignment = [System.Drawing.StringAlignment]::Near
@@ -516,24 +543,26 @@ try {
 
   $cfg = $null
   if ($null -ne $script:Snapshot) { $cfg = $script:Snapshot.floating }
-  $width = 310
-  $height = 124
+  $logicalWidth = 310
+  $logicalHeight = 124
   $x = $null
   $y = $null
   $alwaysOnTop = $true
   $opacity = 1.0
   $theme = 'light'
   if ($null -ne $cfg) {
-    if ($null -ne $cfg.width) { $width = [int]$cfg.width }
-    if ($null -ne $cfg.height) { $height = [int]$cfg.height }
+    if ($null -ne $cfg.width) { $logicalWidth = [int]$cfg.width }
+    if ($null -ne $cfg.height) { $logicalHeight = [int]$cfg.height }
     $x = $cfg.x
     $y = $cfg.y
     $alwaysOnTop = [bool]$cfg.alwaysOnTop
     $opacity = [double]$cfg.opacity
     if ($cfg.theme -eq 'dark') { $theme = 'dark' }
   }
-  $width = [Math]::Min([Math]::Max($width, 260), 900)
-  $height = [Math]::Min([Math]::Max($height, 76), 900)
+  $logicalWidth = [Math]::Min([Math]::Max($logicalWidth, 260), 900)
+  $logicalHeight = [Math]::Min([Math]::Max($logicalHeight, 76), 900)
+  $width = [int][Math]::Round($logicalWidth * $script:Scale)
+  $height = [int][Math]::Round($logicalHeight * $script:Scale)
   Set-Theme $theme
 
   $virtual = [System.Windows.Forms.SystemInformation]::VirtualScreen
@@ -545,8 +574,9 @@ try {
     }
   }
   if (-not $positionValid) {
-    $x = $defaultArea.Right - $width - 24
-    $y = $defaultArea.Bottom - $height - 24
+    $margin = [int][Math]::Round(24 * $script:Scale)
+    $x = $defaultArea.Right - $width - $margin
+    $y = $defaultArea.Bottom - $height - $margin
   }
 
   $script:Form = New-Object System.Windows.Forms.Form
@@ -555,7 +585,7 @@ try {
   $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
   $form.ShowInTaskbar = $false
   $form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
-  $form.MinimumSize = New-Object System.Drawing.Size(260, 76)
+  $form.MinimumSize = New-Object System.Drawing.Size([int][Math]::Round(260 * $script:Scale), [int][Math]::Round(76 * $script:Scale))
   $form.Size = New-Object System.Drawing.Size($width, $height)
   $form.Location = New-Object System.Drawing.Point([int]$x, [int]$y)
   $form.TopMost = $alwaysOnTop
@@ -571,7 +601,7 @@ try {
     $w = $script:Form.ClientSize.Width
     $h = $script:Form.ClientSize.Height
     if ($w -gt 0 -and $h -gt 0) {
-      $path = New-RoundedPath (New-Object System.Drawing.Rectangle(0, 0, ($w - 1), ($h - 1))) 10
+      $path = New-RoundedPath (New-Object System.Drawing.Rectangle(0, 0, ($w - 1), ($h - 1))) ([single](10 * $script:Scale))
       $old = $script:Form.Region
       $script:Form.Region = New-Object System.Drawing.Region($path)
       if ($null -ne $old) { $old.Dispose() }
@@ -589,8 +619,8 @@ try {
     $now = [Environment]::TickCount
     $point = New-Object System.Drawing.Point($eventArgs.X, $eventArgs.Y)
     $isDouble = (($now - $script:LastClickAt) -le [System.Windows.Forms.SystemInformation]::DoubleClickTime) -and
-      ([Math]::Abs($point.X - $script:LastClickPoint.X) -le 6) -and
-      ([Math]::Abs($point.Y - $script:LastClickPoint.Y) -le 6)
+      ([Math]::Abs($point.X - $script:LastClickPoint.X) -le [int][Math]::Round(6 * $script:Scale)) -and
+      ([Math]::Abs($point.Y - $script:LastClickPoint.Y) -le [int][Math]::Round(6 * $script:Scale))
     $script:LastClickAt = $now
     $script:LastClickPoint = $point
     if ($isDouble) {
@@ -627,10 +657,10 @@ try {
       $topBound = $script:BoundsStart.Top
       $rightBound = $script:BoundsStart.Right
       $bottomBound = $script:BoundsStart.Bottom
-      if ($script:ResizeDir.Contains('w')) { $leftBound = [Math]::Min(($script:BoundsStart.Right - 260), ($script:BoundsStart.Left + $delta.X)) }
-      if ($script:ResizeDir.Contains('e')) { $rightBound = [Math]::Max(($script:BoundsStart.Left + 260), ($script:BoundsStart.Right + $delta.X)) }
-      if ($script:ResizeDir.Contains('n')) { $topBound = [Math]::Min(($script:BoundsStart.Bottom - 76), ($script:BoundsStart.Top + $delta.Y)) }
-      if ($script:ResizeDir.Contains('s')) { $bottomBound = [Math]::Max(($script:BoundsStart.Top + 76), ($script:BoundsStart.Bottom + $delta.Y)) }
+      if ($script:ResizeDir.Contains('w')) { $leftBound = [Math]::Min(($script:BoundsStart.Right - [int][Math]::Round(260 * $script:Scale)), ($script:BoundsStart.Left + $delta.X)) }
+      if ($script:ResizeDir.Contains('e')) { $rightBound = [Math]::Max(($script:BoundsStart.Left + [int][Math]::Round(260 * $script:Scale)), ($script:BoundsStart.Right + $delta.X)) }
+      if ($script:ResizeDir.Contains('n')) { $topBound = [Math]::Min(($script:BoundsStart.Bottom - [int][Math]::Round(76 * $script:Scale)), ($script:BoundsStart.Top + $delta.Y)) }
+      if ($script:ResizeDir.Contains('s')) { $bottomBound = [Math]::Max(($script:BoundsStart.Top + [int][Math]::Round(76 * $script:Scale)), ($script:BoundsStart.Bottom + $delta.Y)) }
       if ($script:Form.Bounds.X -ne $leftBound -or $script:Form.Bounds.Y -ne $topBound -or $script:Form.Bounds.Width -ne ($rightBound - $leftBound) -or $script:Form.Bounds.Height -ne ($bottomBound - $topBound)) {
         $script:Moved = $true
         $script:Form.Bounds = New-Object System.Drawing.Rectangle($leftBound, $topBound, ($rightBound - $leftBound), ($bottomBound - $topBound))
@@ -659,8 +689,9 @@ try {
     if ($null -eq $script:Snapshot) { return }
     $quotes = @(Get-SelectedQuotes)
     if ($quotes.Count -eq 0) { return }
-    $bodyHeight = $script:Form.ClientSize.Height - 12
-    $visible = [Math]::Max(1, [int][Math]::Floor($bodyHeight / 36))
+    $bodyHeight = $script:Form.ClientSize.Height - [int][Math]::Round(12 * $script:Scale)
+    $rowHeight = [Math]::Max(1, [int][Math]::Round(36 * $script:Scale))
+    $visible = [Math]::Max(1, [int][Math]::Floor($bodyHeight / $rowHeight))
     $maxScroll = [Math]::Max(0, $quotes.Count - $visible)
     if ($eventArgs.Delta -gt 0) { $script:Scroll -= 1 } else { $script:Scroll += 1 }
     $script:Scroll = [Math]::Min([Math]::Max($script:Scroll, 0), $maxScroll)
@@ -682,25 +713,37 @@ try {
   })
 
   $script:Timer = New-Object System.Windows.Forms.Timer
-  $script:Timer.Interval = 5000
-  if ($null -ne $script:Snapshot -and $null -ne $script:Snapshot.settings -and $null -ne $script:Snapshot.settings.refreshSeconds) {
-    $script:Timer.Interval = [Math]::Min([Math]::Max([int]$script:Snapshot.settings.refreshSeconds * 1000, 3000), 60000)
-  }
+  $script:Timer.Interval = 3000
   $script:Timer.add_Tick({
     if ($script:Closing) { return }
-    try {
-      $next = Invoke-Api -Method GET -Path '/api/snapshot'
-      Apply-Snapshot $next
-      $script:Failures = 0
-    } catch {
-      $script:Failures += 1
-      if ($script:Failures -ge 25) {
-        Write-Log ('bridge unavailable for too long: ' + $_.Exception.Message)
-        Close-Floating
-        return
+    $updated = $false
+    if ($null -ne $script:PendingSnapshot -and $script:PendingSnapshot.IsCompleted) {
+      try {
+        $json = $script:PendingSnapshot.Result
+        $next = $json | ConvertFrom-Json
+        Apply-Snapshot $next
+        $script:Failures = 0
+        $updated = $true
+      } catch {
+        $script:Failures += 1
+        $script:Form.Invalidate()
+      } finally {
+        $script:PendingSnapshot = $null
       }
     }
-    $script:Form.Invalidate()
+    if ($null -eq $script:PendingSnapshot -and -not $script:Closing -and $null -ne $script:HttpClient) {
+      try {
+        $script:PendingSnapshot = $script:HttpClient.GetStringAsync($script:CachedSnapshotUrl)
+      } catch {
+        $script:Failures += 1
+        $script:Form.Invalidate()
+      }
+    }
+    if (-not $updated -and $script:Failures -gt 0) { $script:Form.Invalidate() }
+    if ($script:Failures -ge 25) {
+      Write-Log 'bridge unavailable for too long'
+      Close-Floating
+    }
   })
   $script:Timer.Start()
 
