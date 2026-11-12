@@ -314,7 +314,9 @@ function Draw-Window {
       Draw-Text $Graphics ([string]$quote.name) $script:FontName $script:ColorText $nameX $rowTop $nameWidth $rowHeight 'Near'
       $pctColor = Get-PctColor $quote.pct
       if ($showSpark) {
-        $sparkRect = New-Object System.Drawing.Rectangle($sparkX, ($rowTop + [int][Math]::Round(10 * $scale)), $sparkWidth, [int][Math]::Round(16 * $scale))
+        $sparkInset = [int][Math]::Round(5 * $scale)
+        $sparkHeight = [Math]::Max(1, $rowHeight - ($sparkInset * 2))
+        $sparkRect = New-Object System.Drawing.Rectangle($sparkX, ($rowTop + $sparkInset), $sparkWidth, $sparkHeight)
         Draw-Sparkline $Graphics $sparkRect $quote.spark $pctColor
       }
       $decimals = 2

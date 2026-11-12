@@ -11,7 +11,7 @@ window.__ModuleLoader__.load({
     const MESSAGES = {
       zh: {
         panel: 'A股盯盘',
-        panelShort: 'A股',
+        panelShort: 'A股盯盘',
         kicker: 'A 股实时盯盘',
         subtitle: '免费公开行情 · 东方财富',
         add: '添加品种',
