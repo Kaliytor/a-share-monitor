@@ -37,6 +37,15 @@ $script:Form = $null
 $script:Timer = $null
 $script:ThemeName = 'light'
 $script:Scale = 1.0
+$script:MinWidth = 260
+$script:MaxWidth = 321
+$script:RowHeight = 36
+$script:BodyPadding = 12
+$script:SparkBaseWidth = 32
+$script:SparkMaxWidth = 64
+$script:SparkBaseBodyWidth = 277
+$script:MinHeight = 84
+$script:MaxHeight = 120
 $script:HttpClient = $null
 $script:PendingSnapshot = $null
 $script:CachedSnapshotUrl = "$script:Base/api/snapshot?cached=1"
@@ -240,6 +249,51 @@ function Get-SelectedQuotes {
   return @($result)
 }
 
+function Get-FloatingHeightLimits {
+  $count = 0
+  if ($null -ne $script:Snapshot) {
+    $count = @(Get-SelectedQuotes).Count
+  }
+  if ($count -le 0) {
+    $rows = 2
+  } else {
+    $rows = [Math]::Min(3, $count)
+  }
+  $maxRows = [Math]::Max(1, $rows)
+  $minRows = [Math]::Min(2, $maxRows)
+  return @{
+    Min = $script:BodyPadding + ($minRows * $script:RowHeight)
+    Max = $script:BodyPadding + ($maxRows * $script:RowHeight)
+  }
+}
+
+function Apply-FloatingLimits {
+  $limits = Get-FloatingHeightLimits
+  $script:MinHeight = [int]$limits.Min
+  $script:MaxHeight = [int]$limits.Max
+  if ($null -eq $script:Form) { return }
+
+  $scale = $script:Scale
+  $minWidth = [int][Math]::Round($script:MinWidth * $scale)
+  $maxWidth = [int][Math]::Round($script:MaxWidth * $scale)
+  $minHeight = [int][Math]::Round($script:MinHeight * $scale)
+  $maxHeight = [int][Math]::Round($script:MaxHeight * $scale)
+  $minSize = New-Object System.Drawing.Size($minWidth, $minHeight)
+  $maxSize = New-Object System.Drawing.Size($maxWidth, $maxHeight)
+  if ($script:Form.MinimumSize -ne $minSize) { $script:Form.MinimumSize = $minSize }
+  if ($script:Form.MaximumSize -ne $maxSize) { $script:Form.MaximumSize = $maxSize }
+  if ($script:Form.Width -lt $minWidth) {
+    $script:Form.Width = $minWidth
+  } elseif ($script:Form.Width -gt $maxWidth) {
+    $script:Form.Width = $maxWidth
+  }
+  if ($script:Form.Height -lt $minHeight) {
+    $script:Form.Height = $minHeight
+  } elseif ($script:Form.Height -gt $maxHeight) {
+    $script:Form.Height = $maxHeight
+  }
+}
+
 function Draw-EmptyState {
   param($Graphics, [System.Drawing.Rectangle]$Rect)
   if ($null -eq $script:Snapshot) {
@@ -298,7 +352,10 @@ function Draw-Window {
       if ($showSpark) {
         $pctWidth = [int][Math]::Round(50 * $scale)
         $priceWidth = [int][Math]::Round(68 * $scale)
-        $sparkWidth = [int][Math]::Round(32 * $scale)
+        $sparkBaseWidth = [int][Math]::Round($script:SparkBaseWidth * $scale)
+        $sparkMaxWidth = [int][Math]::Round($script:SparkMaxWidth * $scale)
+        $sparkBaseBodyWidth = [int][Math]::Round($script:SparkBaseBodyWidth * $scale)
+        $sparkWidth = $sparkBaseWidth + [Math]::Max(0, [Math]::Min(($sparkMaxWidth - $sparkBaseWidth), ($body.Width - $sparkBaseBodyWidth)))
         $pctX = $right - [int][Math]::Round(2 * $scale) - $pctWidth
         $priceX = $pctX - [int][Math]::Round(4 * $scale) - $priceWidth
         $sparkX = $priceX - [int][Math]::Round(4 * $scale) - $sparkWidth
@@ -314,7 +371,7 @@ function Draw-Window {
       Draw-Text $Graphics ([string]$quote.name) $script:FontName $script:ColorText $nameX $rowTop $nameWidth $rowHeight 'Near'
       $pctColor = Get-PctColor $quote.pct
       if ($showSpark) {
-        $sparkInset = [int][Math]::Round(5 * $scale)
+        $sparkInset = [int][Math]::Round(4 * $scale)
         $sparkHeight = [Math]::Max(1, $rowHeight - ($sparkInset * 2))
         $sparkRect = New-Object System.Drawing.Rectangle($sparkX, ($rowTop + $sparkInset), $sparkWidth, $sparkHeight)
         Draw-Sparkline $Graphics $sparkRect $quote.spark $pctColor
@@ -400,7 +457,10 @@ function Apply-Snapshot {
       }
     }
   }
-  if ($null -ne $script:Form) { $script:Form.Invalidate() }
+  if ($null -ne $script:Form) {
+    Apply-FloatingLimits
+    $script:Form.Invalidate()
+  }
 }
 
 function Save-Bounds {
@@ -545,8 +605,11 @@ try {
 
   $cfg = $null
   if ($null -ne $script:Snapshot) { $cfg = $script:Snapshot.floating }
+  $heightLimits = Get-FloatingHeightLimits
+  $script:MinHeight = [int]$heightLimits.Min
+  $script:MaxHeight = [int]$heightLimits.Max
   $logicalWidth = 310
-  $logicalHeight = 124
+  $logicalHeight = 120
   $x = $null
   $y = $null
   $alwaysOnTop = $true
@@ -561,8 +624,8 @@ try {
     $opacity = [double]$cfg.opacity
     if ($cfg.theme -eq 'dark') { $theme = 'dark' }
   }
-  $logicalWidth = [Math]::Min([Math]::Max($logicalWidth, 260), 900)
-  $logicalHeight = [Math]::Min([Math]::Max($logicalHeight, 76), 900)
+  $logicalWidth = [Math]::Min([Math]::Max($logicalWidth, $script:MinWidth), $script:MaxWidth)
+  $logicalHeight = [Math]::Min([Math]::Max($logicalHeight, $script:MinHeight), $script:MaxHeight)
   $width = [int][Math]::Round($logicalWidth * $script:Scale)
   $height = [int][Math]::Round($logicalHeight * $script:Scale)
   Set-Theme $theme
@@ -587,7 +650,8 @@ try {
   $form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
   $form.ShowInTaskbar = $false
   $form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
-  $form.MinimumSize = New-Object System.Drawing.Size([int][Math]::Round(260 * $script:Scale), [int][Math]::Round(76 * $script:Scale))
+  $form.MinimumSize = New-Object System.Drawing.Size([int][Math]::Round($script:MinWidth * $script:Scale), [int][Math]::Round($script:MinHeight * $script:Scale))
+  $form.MaximumSize = New-Object System.Drawing.Size([int][Math]::Round($script:MaxWidth * $script:Scale), [int][Math]::Round($script:MaxHeight * $script:Scale))
   $form.Size = New-Object System.Drawing.Size($width, $height)
   $form.Location = New-Object System.Drawing.Point([int]$x, [int]$y)
   $form.TopMost = $alwaysOnTop
@@ -659,10 +723,26 @@ try {
       $topBound = $script:BoundsStart.Top
       $rightBound = $script:BoundsStart.Right
       $bottomBound = $script:BoundsStart.Bottom
-      if ($script:ResizeDir.Contains('w')) { $leftBound = [Math]::Min(($script:BoundsStart.Right - [int][Math]::Round(260 * $script:Scale)), ($script:BoundsStart.Left + $delta.X)) }
-      if ($script:ResizeDir.Contains('e')) { $rightBound = [Math]::Max(($script:BoundsStart.Left + [int][Math]::Round(260 * $script:Scale)), ($script:BoundsStart.Right + $delta.X)) }
-      if ($script:ResizeDir.Contains('n')) { $topBound = [Math]::Min(($script:BoundsStart.Bottom - [int][Math]::Round(76 * $script:Scale)), ($script:BoundsStart.Top + $delta.Y)) }
-      if ($script:ResizeDir.Contains('s')) { $bottomBound = [Math]::Max(($script:BoundsStart.Top + [int][Math]::Round(76 * $script:Scale)), ($script:BoundsStart.Bottom + $delta.Y)) }
+      $minWidthPx = [int][Math]::Round($script:MinWidth * $script:Scale)
+      $maxWidthPx = [int][Math]::Round($script:MaxWidth * $script:Scale)
+      $minHeightPx = [int][Math]::Round($script:MinHeight * $script:Scale)
+      $maxHeightPx = [int][Math]::Round($script:MaxHeight * $script:Scale)
+      if ($script:ResizeDir.Contains('w')) {
+        $candidate = $script:BoundsStart.Left + $delta.X
+        $leftBound = [Math]::Max(($script:BoundsStart.Right - $maxWidthPx), [Math]::Min(($script:BoundsStart.Right - $minWidthPx), $candidate))
+      }
+      if ($script:ResizeDir.Contains('e')) {
+        $candidate = $script:BoundsStart.Right + $delta.X
+        $rightBound = [Math]::Min(($script:BoundsStart.Left + $maxWidthPx), [Math]::Max(($script:BoundsStart.Left + $minWidthPx), $candidate))
+      }
+      if ($script:ResizeDir.Contains('n')) {
+        $candidate = $script:BoundsStart.Top + $delta.Y
+        $topBound = [Math]::Max(($script:BoundsStart.Bottom - $maxHeightPx), [Math]::Min(($script:BoundsStart.Bottom - $minHeightPx), $candidate))
+      }
+      if ($script:ResizeDir.Contains('s')) {
+        $candidate = $script:BoundsStart.Bottom + $delta.Y
+        $bottomBound = [Math]::Min(($script:BoundsStart.Top + $maxHeightPx), [Math]::Max(($script:BoundsStart.Top + $minHeightPx), $candidate))
+      }
       if ($script:Form.Bounds.X -ne $leftBound -or $script:Form.Bounds.Y -ne $topBound -or $script:Form.Bounds.Width -ne ($rightBound - $leftBound) -or $script:Form.Bounds.Height -ne ($bottomBound - $topBound)) {
         $script:Moved = $true
         $script:Form.Bounds = New-Object System.Drawing.Rectangle($leftBound, $topBound, ($rightBound - $leftBound), ($bottomBound - $topBound))
@@ -712,6 +792,7 @@ try {
   $form.add_Shown({
     $script:Form.Activate()
     $script:Form.Invalidate()
+    Save-Bounds
   })
 
   $script:Timer = New-Object System.Windows.Forms.Timer

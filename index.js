@@ -353,10 +353,10 @@ async function activate(ctx) {
       }
       if (floating.selected !== undefined) setSelected(floating.selected)
       if (floating.width !== undefined) {
-        state.settings.floating.width = clampNumber(floating.width, 260, 900, '宽度无效')
+        state.settings.floating.width = clampNumber(floating.width, 260, 321, '宽度无效')
       }
       if (floating.height !== undefined) {
-        state.settings.floating.height = clampNumber(floating.height, 76, 900, '高度无效')
+        state.settings.floating.height = clampNumber(floating.height, 48, 120, '高度无效')
       }
       if (floating.x !== undefined) {
         state.settings.floating.x = floating.x === null ? null : clampNumber(floating.x, -20_000, 20_000, '位置无效')
@@ -626,7 +626,7 @@ function defaultState() {
         sparkline: true,
         openOnStart: false,
         width: 310,
-        height: 124,
+        height: 120,
         x: null,
         y: null,
       },
@@ -674,8 +674,8 @@ function normalizeState(input) {
         theme: sourceFloating.theme === 'dark' ? 'dark' : 'light',
         sparkline: sourceFloating.sparkline !== false,
         openOnStart: sourceFloating.openOnStart === true,
-        width: hasTheme ? clampInt(sourceFloating.width, 260, 900, 310) : 310,
-        height: hasTheme ? clampInt(sourceFloating.height, 76, 900, 124) : 124,
+        width: hasTheme ? clampInt(sourceFloating.width, 260, 321, 310) : 310,
+        height: hasTheme ? clampInt(sourceFloating.height, 48, 120, 120) : 120,
         x: Number.isFinite(sourceFloating.x) ? Math.round(sourceFloating.x) : null,
         y: Number.isFinite(sourceFloating.y) ? Math.round(sourceFloating.y) : null,
       },
