@@ -551,6 +551,7 @@ async function activate(ctx) {
   const disposeRoute = ctx.webServer.register({
     kind: 'prefix',
     path: API_PREFIX,
+    auth: 'required',
     handler: async (request, response) => {
       try {
         const origin = request.headers.origin
